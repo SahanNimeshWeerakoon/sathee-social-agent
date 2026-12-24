@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.local/
+Pending/*
+!Pending/.gitkeep
+Done/*
+!Done/.gitkeep
+*.log

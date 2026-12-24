@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Salon Social Studio",
+  "version": "0.1.2",
+  "minimum_chrome_version": "116",
+  "description": "Connect your salon's Instagram tab to the local Social Studio desktop app for supervised uploads.",
+  "permissions": ["storage", "tabs", "scripting", "debugger", "alarms"],
+  "host_permissions": ["https://www.instagram.com/*", "https://instagram.com/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_popup": "popup.html", "default_title": "Salon Social Studio" },
+  "content_security_policy": { "extension_pages": "script-src 'self'; object-src 'self'; connect-src ws://127.0.0.1:17843" }
+}

@@ -1,0 +1,55 @@
+const { app, BrowserWindow } = require('electron');
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const root = path.resolve(__dirname, '..');
+const dataPath = path.join(root, '.local', 'instagram-dom-test');
+fs.mkdirSync(dataPath, { recursive: true });
+app.setPath('userData', dataPath);
+const source = fs.readFileSync(path.join(root,'chrome-extension','instagram.js'),'utf8').replaceAll('export ', '');
+app.whenReady().then(async () => {
+  const window = new BrowserWindow({ width:1200,height:900,show:false,webPreferences:{nodeIntegration:false,contextIsolation:true,sandbox:true} });
+  window.webContents.session.setPermissionRequestHandler((_contents,_permission,callback) => callback(false));
+  const fixture = body => `<!doctype html><meta charset="utf-8"><style>body{margin:0}nav{position:fixed;left:0;top:60px;width:80px;height:600px;background:#eee}nav:hover{width:220px}.home{display:block;width:60px;height:60px}.post{display:none;width:70px;height:50px;margin-top:300px}nav:hover .post{display:block}.icon{display:block;width:70px;height:50px}svg{width:20px;height:20px}#feed{position:absolute;left:600px;top:100px}</style>${body}<div id="dialogs"></div>`;
+  const onClick = "document.getElementById('dialogs').innerHTML='<div role=dialog><h2>Create new post</h2><input type=file multiple><button>Select from computer</button></div>'";
+  const load = async html => { await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`); };
+  const action = (name,value='') => window.webContents.executeJavaScript(`(() => { ${source}; return pageAction(${JSON.stringify(name)},${JSON.stringify(value)}); })()`);
+  await load(fixture(`<nav><a href="/" class="home" aria-label="Home">Home</a><div class="post" role="link" tabindex="0" onclick="${onClick}"><svg aria-label="Create new post"></svg><span>Post</span></div></nav>`));
+  window.webContents.debugger.attach('1.3');
+  await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseMoved',x:600,y:300});
+  assert.equal(await action('open'),false,'Post must be hidden before hovering');
+  const point = await action('sidebar-target');
+  assert.ok(point && Number.isFinite(point.x) && Number.isFinite(point.y));
+  await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+  assert.equal(await action('open'),true,'trusted browser hover must reveal the Post control');
+  const state = await action('state');
+  assert.equal(state.dialog,true); assert.equal(state.composer,true); assert.equal(state.uploadInput,true); assert.equal(state.fileCount,0);
+  assert.equal(await action('open'),false,'an open dialog must prevent another Create click');
+  await load(fixture(`<nav><div class="icon" role="link" tabindex="0" onclick="${onClick}"><svg><title>Post</title></svg><span>Post</span></div></nav>`));
+  assert.equal(await action('open'),true,'SVG titles and role=link must work even with duplicate text');
+  await load(fixture(`<div id="feed"><button>Post</button></div><nav><button disabled>Post</button><div role="link" tabindex="0" aria-disabled="true"><svg aria-label="Create new post"></svg></div></nav>`));
+  assert.equal(await action('open'),false,'feed Post buttons and disabled navigation must be ignored');
+  // Model an editor whose submission state commits on blur, not on a DOM read.
+  for (const kind of ['textarea','contenteditable']) {
+    const field = kind === 'textarea' ? '<textarea aria-label="Write a caption" onblur="window.committed=this.value"></textarea>' : '<div contenteditable="true" role="textbox" aria-label="Write a caption" onblur="window.committed=this.innerText"></div>';
+    await load(fixture(`<div role="dialog"><h2>Create new post</h2>${field}<button onclick="window.submitted=window.committed">Share</button></div><script>window.committed='';window.submitted='';</script>`));
+    const caption = 'Makeup in Battaramulla ✨\nCall +94 71 261 0012\n#Koswatta #OccasionMakeup';
+    assert.equal(await action('focus-caption'),true);
+    await window.webContents.debugger.sendCommand('Input.insertText',{text:caption});
+    assert.equal(await action('caption-value'),caption);
+    assert.equal(await window.webContents.executeJavaScript('window.committed'),'','a matching DOM value alone must not imply committed editor state');
+    await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+    await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+    assert.equal(await window.webContents.executeJavaScript('window.committed'),caption);
+    assert.equal(await action('share-target','different caption'),false);
+    const share = await action('share-target',caption);
+    assert.ok(share && Number.isFinite(share.x));
+    assert.equal(await window.webContents.executeJavaScript('window.submitted'),'','preflight must not submit');
+    await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mousePressed',...share,button:'left',clickCount:1});
+    await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseReleased',...share,button:'left',clickCount:1});
+    assert.equal(await window.webContents.executeJavaScript('window.submitted'),caption,`${kind} must submit the committed multiline caption`);
+  }
+  window.webContents.debugger.detach();
+  console.log('Instagram DOM regression checks passed: collapsed-menu hover, empty composer, icon controls, controlled textarea/contenteditable commit on blur, multiline captions, trusted Share clicks. No real uploads.');
+  app.exit(0);
+}).catch(error => { console.error(error); app.exit(1); });
