@@ -25,9 +25,32 @@ test('Chrome bridge rejects arbitrary origins and invalid pairing, and acknowled
   socket.on('message', raw => messages.push(JSON.parse(raw.toString())));
   const paired = once(socket,'message'); socket.send(JSON.stringify({ type:'pair',token:'secret' })); await paired;
   assert.equal(bridge.status().connected,true);
+  const heartbeat = once(socket, 'message');
+  socket.send(JSON.stringify({ type: 'heartbeat', hasTikTokHome: true, tabs: [
+    { id: 1, title: 'Instagram', url: 'https://www.instagram.com/' },
+    { id: 2, title: 'Facebook', url: 'https://www.facebook.com/ExampleSalon/' },
+    { id: 3, title: 'Lookalike', url: 'https://www.facebook.com.example.com/ExampleSalon/' },
+    { id: 4, title: 'Other tab', url: 'https://example.com/' },
+    { id: 5, title: 'Home', url: 'https://www.tiktok.com/' },
+    null
+  ] }));
+  await heartbeat;
+  assert.deepEqual(bridge.status().tabs.map(tab => tab.id), [1, 2]);
+  assert.equal(bridge.status().hasTikTokHome, true);
+  const discovery = once(socket, 'message');
+  bridge.findTikTokProfile();
+  const [request] = await discovery;
+  assert.deepEqual(JSON.parse(request.toString()), { type: 'find-tiktok-profile' });
+  const owner = once(socket, 'message');
+  socket.send(JSON.stringify({ type: 'heartbeat', hasTikTokHome: true, tabs: [
+    { id: 6, title: 'Salon', url: 'https://www.tiktok.com/@salon' }
+  ] }));
+  await owner;
+  bridge.findTikTokProfile();
   socket.send(JSON.stringify({type:'progress',eventId:'persist-first',status:'working'}));
   await new Promise(resolve => setTimeout(resolve,30));
   assert.equal(messages.some(message => message.type === 'ack'),false);
+  assert.equal(messages.filter(message => message.type === 'find-tiktok-profile').length, 1);
   const acknowledged = once(socket,'message'); finishSave!(); await acknowledged;
   assert.equal(messages.at(-1).eventId,'persist-first'); assert.equal(messages.at(-1).type,'ack');
 });

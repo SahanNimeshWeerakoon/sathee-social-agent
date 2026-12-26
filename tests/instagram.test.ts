@@ -4,20 +4,36 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 const modulePromise = fs.readFile(path.join(process.cwd(),'chrome-extension','instagram.js'),'utf8').then(source => import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`));
 const job = () => ({ id:'job', appointmentId:'Test - 2026-12-20', tabId:1, files:['C:\\Pending\\a.jpg'], account:'salon', caption:'Approved caption', stage:'caption' });
-function chromeMock(account = 'salon', options: { state?: (actions: string[]) => any; sidebarPoint?: { x: number; y: number }; resetOnBlur?: string } = {}) {
+function chromeMock(account = 'salon', options: { state?: (actions: string[]) => any; sidebarPoint?: { x: number; y: number }; resetOnBlur?: string; allowShare?: boolean } = {}) {
   const actions: string[] = [];
   let value = 'Approved caption';
   (globalThis as any).chrome = {
-    tabs: { get: async () => ({ url:'https://www.instagram.com/',windowId:1 }), update: async () => {} },
-    windows: { update: async () => {} },
+    // No tabs.update or windows.update. The user is in a different window.
+    tabs: { get: async (tabId: number) => { assert.equal(tabId,1); return { url:'https://www.instagram.com/',windowId:7,active:false }; } },
     scripting: { executeScript: async (request: any) => {
+      assert.deepEqual(request.target,{tabId:1});
       const action = request.args[0]; actions.push(action);
       if (action === 'state' && options.state) return [{ result: options.state(actions) }];
       if (action === 'sidebar-target') return [{ result: options.sidebarPoint ?? null }];
-      if (action === 'share-target') return [{result:{x:700,y:100}}];
+      if (action === 'open') return [{ result: !options.sidebarPoint || actions.includes('mouseMoved') }];
+      if (action === 'blur-caption' && options.resetOnBlur !== undefined) value = options.resetOnBlur;
+      if (action === 'share') {
+        assert.deepEqual(request.args[1],{account, caption:value});
+        return [{ result:options.allowShare ?? true }];
+      }
       return [{ result: action === 'account' ? account : action === 'state' ? { caption:true,share:true,success:actions.includes('share') } : action === 'caption-value' ? value : true }];
     } },
-    debugger: { attach:async () => { actions.push('attach'); }, detach:async () => { actions.push('detach'); }, sendCommand:async (_target: any, method: string, params: any) => { actions.push(method); if (method === 'Input.insertText') value = params.text; if (method === 'Input.dispatchKeyEvent' && params.key === 'Tab' && params.type === 'keyUp') { actions.push('blur'); if (options.resetOnBlur !== undefined) value = options.resetOnBlur; } if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') actions.push('share'); } }
+    debugger: {
+      attach:async () => { actions.push('attach'); },
+      detach:async () => { actions.push('detach'); },
+      sendCommand:async (target: any, method: string, params: any) => {
+        assert.deepEqual(target,{tabId:1});
+        actions.push(method);
+        if (method === 'Input.insertText') value = params.text;
+        if (method === 'Emulation.setFocusEmulationEnabled') actions.push(params.enabled ? 'focus-on' : 'focus-off');
+        if (method === 'Input.dispatchMouseEvent') actions.push(params.type);
+      }
+    }
   };
   return actions;
 }
@@ -41,7 +57,41 @@ test('successful upload records intent and duplicate guard before Share, then ve
   assert.ok(actions.indexOf('persist-intent') < actions.indexOf('share-guard'));
   assert.ok(actions.indexOf('share-guard') < actions.indexOf('share'));
   assert.ok(actions.indexOf('share') < actions.indexOf('confirmed'));
+  assert.equal(actions.filter(action => action === 'share').length,1);
+  assert.equal(actions.includes('Input.dispatchMouseEvent'),false);
   assert.deepEqual(events,['working','published']); assert.equal(actions.at(-1),'detach');
+});
+test('a change during the intent acknowledgement never triggers a fallback click', async () => {
+  const { runInstagram } = await modulePromise;
+  const actions = chromeMock('salon',{allowShare:false});
+  const item = {...job(),stage:'review'};
+  await assert.rejects(runInstagram(item,async (_: any,status: string,stage: string) => {
+    assert.equal(status,'working'); item.stage = stage;
+  },async () => {}),/changed before submission/);
+  assert.equal(item.stage,'publish-intent');
+  assert.equal(actions.filter(action => action === 'share').length,1);
+  assert.equal(actions.includes('Input.dispatchMouseEvent'),false);
+  assert.deepEqual(actions.slice(-2),['focus-off','detach']);
+});
+test('a composer still open after Share reports uncertainty without offering Continue or retrying', async t => {
+  const { runInstagram } = await modulePromise;
+  let now = Date.now();
+  t.mock.method(Date,'now',() => now);
+  const actions = chromeMock('salon',{state:actions => {
+    if (actions.includes('share')) now += 120001;
+    return {caption:true,share:true,success:false};
+  }});
+  const item = {...job(),stage:'review'};
+  await assert.rejects(runInstagram(item,async (_: any,status: string,stage: string) => {
+    assert.equal(status,'working'); item.stage = stage;
+  },async () => {}), (error: Error) => {
+    assert.match(error.message,/composer is still open.*profile/);
+    assert.doesNotMatch(error.message,/continue/i);
+    return true;
+  });
+  assert.equal(item.stage,'publish-intent');
+  assert.equal(actions.filter(action => action === 'share').length,1);
+  assert.deepEqual(actions.slice(-2),['focus-off','detach']);
 });
 test('resuming an uncertain publication never clicks Share again', async () => {
   const { runInstagram } = await modulePromise;
@@ -57,11 +107,11 @@ test('a manually opened empty composer resumes directly at approved file selecti
   assert.deepEqual(stages,['files']);
   assert.equal(actions.includes('open'),false); assert.equal(actions.includes('share'),false); assert.equal(actions.at(-1),'detach');
 });
-test('opening a collapsed sidebar moves the real pointer before searching for Post', async () => {
+test('a collapsed sidebar uses a tab-local hover only when direct opening fails', async () => {
   const { runInstagram } = await modulePromise;
   const actions = chromeMock('salon', { sidebarPoint:{x:28,y:120},state: actions => actions.includes('open') ? {dialog:true,composer:true,uploadInput:true} : {dialog:false} });
   await assert.rejects(runInstagram({ ...job(),stage:'start' },async (item: any,_status: string,stage: string) => { item.stage = stage; if (stage === 'files') throw new Error('stop at file selection'); },async () => {}),/stop at file selection/);
-  assert.ok(actions.indexOf('Input.dispatchMouseEvent') < actions.indexOf('open'));
+  assert.deepEqual(actions.filter(action => ['open','sidebar-target','mouseMoved'].includes(action)),['open','sidebar-target','mouseMoved','open']);
   assert.equal(actions.includes('share'),false); assert.equal(actions.at(-1),'detach');
 });
 test('resuming never takes over another draft containing media or an unrelated dialog', async () => {
@@ -76,7 +126,9 @@ test('caption entry blurs the editor and pauses for human inspection before Shar
   const { runInstagram } = await modulePromise;
   const actions = chromeMock(); const stages: string[] = [];
   await runInstagram(job(),async(item: any,status: string,stage: string) => { item.stage = stage; stages.push(`${status}:${stage}`); },async () => { actions.push('share-guard'); });
-  assert.ok(actions.indexOf('blur') < actions.indexOf('caption-value'));
+  assert.deepEqual(actions.filter(action => ['focus-on','select-caption','Input.insertText','blur-caption','caption-value','focus-off'].includes(action)),
+    ['focus-on','select-caption','Input.insertText','blur-caption','caption-value','focus-off']);
+  assert.equal(actions.includes('Input.dispatchKeyEvent'),false);
   assert.deepEqual(stages,['working:review','attention:review']);
   assert.equal(actions.includes('share'),false); assert.equal(actions.includes('share-guard'),false);
 });
@@ -90,5 +142,5 @@ test('a changed caption at final review never reaches Share', async () => {
   const { runInstagram } = await modulePromise;
   const actions = chromeMock();
   await assert.rejects(runInstagram({...job(),caption:'Changed approved caption',stage:'review'},async () => {},async () => {}),/differs from the approved text/);
-  assert.equal(actions.includes('share'),false); assert.equal(actions.includes('share-target'),false);
+  assert.equal(actions.includes('share'),false);
 });
