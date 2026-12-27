@@ -160,8 +160,9 @@ export async function runInstagram(job, progress, markShareAttempted) {
     if (job.stage === 'caption') {
       await waitFor(job.tabId, state => state.caption && state.share);
       if (!await inPage(job.tabId, 'focus-caption')) throw new Error('Select the caption field in Chrome, then continue.');
-      const modifier = 2; // Control on Windows
-      await chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', modifiers: modifier, windowsVirtualKeyCode: 65 });
+      const isMac = (await chrome.runtime.getPlatformInfo()).os === 'mac';
+      const modifier = isMac ? 4 : 2; // Command on macOS, Control on Windows/Linux.
+      await chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', modifiers: modifier, windowsVirtualKeyCode: 65, ...(isMac ? { commands:['selectAll'] } : {}) });
       await chrome.debugger.sendCommand(target, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', modifiers: modifier, windowsVirtualKeyCode: 65 });
       await chrome.debugger.sendCommand(target, 'Input.insertText', { text: job.caption });
       // Give controlled/lexical editors a genuine blur and time to commit their model.

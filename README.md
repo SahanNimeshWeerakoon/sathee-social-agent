@@ -1,6 +1,6 @@
 # Salon Social Studio — first milestone
 
-A local Windows app for reviewing salon media and supervising Instagram uploads through your existing Chrome login. No publishing API or AI service is used.
+A local Electron app for reviewing salon media and supervising Instagram uploads through your existing Chrome login. No publishing API or AI service is used. Windows is tested locally; Mac startup instructions and Command-key support are included, but a live macOS upload still needs validation on a Mac.
 
 ## Run
 
@@ -12,6 +12,27 @@ npm.cmd start
 ```
 
 Alternatively, double-click `Start Social Studio.cmd` after dependencies are installed. Keep the app and Chrome open throughout an upload.
+
+### macOS after transferring through GitHub
+
+1. Install Node.js 22.14 or newer compatible LTS from https://nodejs.org/ and Google Chrome.
+2. Clone the repository with GitHub Desktop, or use Terminal and `git clone YOUR_REPOSITORY_URL`. Pull the latest changes before testing uploads.
+3. In Terminal, type `cd ` (with a trailing space), drag the cloned project folder from Finder into Terminal, and press Return.
+4. Run:
+
+   ```bash
+   npm ci
+   npm start
+   ```
+
+   Install dependencies on the Mac itself. Windows `node_modules` and downloaded Electron binaries are not portable. `npm start` builds the app and opens Electron; its first run may download the runtime for your Mac's architecture.
+
+5. To use the Finder launcher later, run `chmod +x "Start Social Studio.command"` once inside the project folder, then double-click that file. The `.cmd` launcher is for Windows.
+6. In Chrome on the Mac, open `chrome://extensions`, enable Developer mode, click **Load unpacked**, and select this clone's `chrome-extension` folder. Copy the pairing code from the Mac app's Setup page and connect the extension. Sign into the salon's Instagram account in Chrome.
+
+GitHub does **not** transfer the contents of `Pending`, `Done`, or `.local`: these are excluded by `.gitignore`. To preserve your media and publishing history, close Social Studio on both machines and copy `Pending/`, `Done/`, and **only** `.local/state.json` from the old machine into the Mac clone separately (for example, by USB or AirDrop). Finder shows hidden folders with Command+Shift+Period. Do not upload these private files to GitHub. Let the Mac create its own Electron profile and pairing code. Copying the state file before first launch also preserves salon settings, media decisions, and published-post records.
+
+The Instagram extension chooses Command+A on macOS and Control+A on Windows/Linux when replacing captions.
 
 ## Connect Chrome once
 

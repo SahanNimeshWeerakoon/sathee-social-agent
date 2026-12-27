@@ -4,10 +4,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 const modulePromise = fs.readFile(path.join(process.cwd(),'chrome-extension','instagram.js'),'utf8').then(source => import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`));
 const job = () => ({ id:'job', appointmentId:'Test - 2026-12-20', tabId:1, files:['C:\\Pending\\a.jpg'], account:'salon', caption:'Approved caption', stage:'caption' });
-function chromeMock(account = 'salon', options: { state?: (actions: string[]) => any; sidebarPoint?: { x: number; y: number }; resetOnBlur?: string } = {}) {
+function chromeMock(account = 'salon', options: { state?: (actions: string[]) => any; sidebarPoint?: { x: number; y: number }; resetOnBlur?: string; os?: 'win' | 'mac' } = {}) {
   const actions: string[] = [];
   let value = 'Approved caption';
   (globalThis as any).chrome = {
+    runtime: { getPlatformInfo:async () => ({os:options.os ?? 'win'}) },
     tabs: { get: async () => ({ url:'https://www.instagram.com/',windowId:1 }), update: async () => {} },
     windows: { update: async () => {} },
     scripting: { executeScript: async (request: any) => {
@@ -17,7 +18,7 @@ function chromeMock(account = 'salon', options: { state?: (actions: string[]) =>
       if (action === 'share-target') return [{result:{x:700,y:100}}];
       return [{ result: action === 'account' ? account : action === 'state' ? { caption:true,share:true,success:actions.includes('share') } : action === 'caption-value' ? value : true }];
     } },
-    debugger: { attach:async () => { actions.push('attach'); }, detach:async () => { actions.push('detach'); }, sendCommand:async (_target: any, method: string, params: any) => { actions.push(method); if (method === 'Input.insertText') value = params.text; if (method === 'Input.dispatchKeyEvent' && params.key === 'Tab' && params.type === 'keyUp') { actions.push('blur'); if (options.resetOnBlur !== undefined) value = options.resetOnBlur; } if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') actions.push('share'); } }
+    debugger: { attach:async () => { actions.push('attach'); }, detach:async () => { actions.push('detach'); }, sendCommand:async (_target: any, method: string, params: any) => { actions.push(method); if (method === 'Input.insertText') value = params.text; if (method === 'Input.dispatchKeyEvent' && params.code === 'KeyA' && params.type === 'keyDown') actions.push(`select-all:${params.modifiers}:${(params.commands ?? []).join(',')}`); if (method === 'Input.dispatchKeyEvent' && params.key === 'Tab' && params.type === 'keyUp') { actions.push('blur'); if (options.resetOnBlur !== undefined) value = options.resetOnBlur; } if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') actions.push('share'); } }
   };
   return actions;
 }
@@ -91,4 +92,13 @@ test('a changed caption at final review never reaches Share', async () => {
   const actions = chromeMock();
   await assert.rejects(runInstagram({...job(),caption:'Changed approved caption',stage:'review'},async () => {},async () => {}),/differs from the approved text/);
   assert.equal(actions.includes('share'),false); assert.equal(actions.includes('share-target'),false);
+});
+test('caption replacement uses Command+A on Mac and Control+A on Windows', async () => {
+  const { runInstagram } = await modulePromise;
+  for (const os of ['win','mac'] as const) {
+    const actions = chromeMock('salon',{os});
+    await runInstagram(job(),async(item: any,_status: string,stage: string) => { item.stage = stage; },async () => {});
+    assert.ok(actions.includes(os === 'mac' ? 'select-all:4:selectAll' : 'select-all:2:'));
+    assert.equal(actions.includes('share'),false);
+  }
 });
