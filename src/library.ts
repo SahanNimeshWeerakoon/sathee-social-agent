@@ -46,7 +46,7 @@ export async function scan(root: string, decisions: Record<string, Record<string
       const originalName = rejected ? file.name.slice('deselected-'.length) : file.name;
       const supported = ['.jpg','.jpeg','.png','.mp4'].includes(ext);
       const selected = rejected ? false : (decisions[entry.name]?.[file.name] ?? null);
-      if (!supported) notes.push(`${file.name}: review is available when your system supports this format. Convert to JPG/PNG or MP4 before uploading in milestone 1.`);
+      if (!supported) notes.push(`${file.name}: review is available when your system supports this format. Convert to JPG/PNG or MP4 before uploading.`);
       if (Date.now() - stat.mtimeMs < 5000) notes.push(`${file.name}: recently changed. Wait until copying finishes, then refresh.`);
       media.push({ name: file.name, originalName, kind, supported, selected, size: stat.size, modified: stat.mtimeMs, url: `salon-media://library/${encodeURIComponent(entry.name)}/${encodeURIComponent(file.name)}` });
     }
@@ -72,14 +72,19 @@ export async function setSelection(root: string, appointment: string, filename: 
   if (source !== target) {
     // Link first prevents overwriting an existing file even if another program creates it concurrently.
     await fs.link(source, target);
-    await fs.unlink(source);
+    try { await fs.unlink(source); }
+    catch (error) {
+      // A file in use can prevent removal on Windows. Undo the new link.
+      await fs.unlink(target);
+      throw error;
+    }
   }
   return targetName;
 }
 
 export async function validateUpload(root: string, appointment: Appointment, names: string[]): Promise<void> {
   if (!names.length) throw new Error('Include at least one photo or video.');
-  if (names.length > 10) throw new Error('Milestone 1 supports up to 10 photos per Instagram carousel.');
+  if (names.length > 10) throw new Error('Choose up to 10 photos per post.');
   const selected = names.map(name => appointment.media.find(item => item.name === name));
   if (selected.some(item => !item || !item.supported || item.selected !== true)) throw new Error('Review the selected files and convert unsupported formats first.');
   const videos = selected.filter(item => item?.kind === 'video');

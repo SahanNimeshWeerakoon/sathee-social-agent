@@ -3,12 +3,14 @@ import fs from 'node:fs/promises';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { ChromeBridge } from './bridge';
-import { scan, safeChild, setSelection, validateUpload, plainFile } from './library';
-import { StateFile, draft, locked, validPostURL } from './state';
-import type { Settings, Snapshot, Job, ServiceId } from './types';
-import { SERVICES, normalizeSettings, contactIssues } from './captions';
+import { safeChild, plainFile } from './library';
+import { draft, StateFile } from './state';
+import type { Settings, Snapshot, ServiceId, ReusePost, Destination, Platform, TikTokUpload } from './types';
+import { normalizeSettings } from './captions';
+import { activeUpload, destination, pageIdentifier, platformFor } from './post';
+import { Uploads } from './uploads';
 
 const projectRoot = path.resolve(__dirname, '..');
 const isSmoke = process.argv.includes('--smoke-test');
@@ -22,42 +24,12 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'salon-media', privileges: { sta
 let window: BrowserWindow;
 let state: StateFile;
 let bridge: ChromeBridge;
+let uploads: Uploads;
 let operation: Promise<unknown> = Promise.resolve();
 function changed() { if (window && !window.isDestroyed()) window.webContents.send('changed'); }
 async function snapshot(): Promise<Snapshot> {
-  const library = await scan(root, state.value.decisions);
+  const library = await uploads.folders.queue();
   return { root, ...library, store: state.value, bridge: bridge.status(), extensionPath: path.join(projectRoot, 'chrome-extension') };
-}
-function postFor(id: string) { return state.value.appointments[id]?.instagram; }
-async function appointmentFor(id: string) {
-  const item = (await scan(root, state.value.decisions)).appointments.find(item => item.id === id);
-  if (!item) throw new Error('Appointment folder was not found.');
-  return item;
-}
-function jobFor(id: string): Job {
-  const post = postFor(id)!;
-  return { id: post.jobId!, appointmentId: id, tabId: post.tabId!, files: post.approvedFiles.map(name => safeChild(safeChild(path.join(root, 'Pending'), id), name)), caption: post.caption, account: post.account, stage: post.stage ?? 'start' };
-}
-async function bridgeEvent(message: any) {
-  const post = postFor(message.appointmentId);
-  if (!post || message.jobId !== post.jobId || post.status === 'published') throw new Error('This upload is no longer active.');
-  if (!['uploading','attention','uncertain'].includes(post.status)) throw new Error('Upload is not authorized.');
-  const stage = String(message.stage ?? '').slice(0, 50);
-  const description = String(message.message ?? '').slice(0, 1000);
-  if (message.status === 'published') {
-    if (post.stage !== 'publish-intent') throw new Error('No publication was started.');
-    post.status = 'published'; post.publishedAt = new Date().toISOString(); post.message = description;
-    if (validPostURL(message.url)) post.url = message.url;
-  } else if (message.status === 'attention') {
-    post.status = post.stage === 'publish-intent' ? 'uncertain' : 'attention'; post.message = description;
-  } else if (message.status === 'working' && post.status === 'uploading') {
-    if (!['start','files','compose','caption','review','publish-intent'].includes(stage)) throw new Error('Unexpected upload stage.');
-    // Persist uncertainty BEFORE the browser can click Share.
-    if (post.stage === 'publish-intent' && stage !== 'publish-intent') throw new Error('Check publication before retrying.');
-    post.stage = stage; post.message = description;
-  } else throw new Error('Unexpected upload event.');
-  state.log(message.appointmentId, description);
-  await state.save(); changed();
 }
 function handle(name: string, action: (...args: any[]) => Promise<any>) {
   ipcMain.handle(name, async (event, ...args) => {
@@ -84,8 +56,12 @@ app.whenReady().then(async () => {
   let token: string;
   try { token = (await fs.readFile(pairingPath, 'utf8')).trim(); } catch { token = randomBytes(24).toString('hex'); await fs.writeFile(pairingPath, token, { mode: 0o600 }); }
   bridge = new ChromeBridge(token, changed, message => {
-    const next = operation.catch(() => {}).then(() => bridgeEvent(message)); operation = next; return next;
-  }, isSmoke ? 0 : undefined);
+    const next = operation.catch(() => {}).then(() => uploads.progress(message)).then(changed); operation = next; return next;
+  }, isSmoke ? 0 : undefined, () => {
+    operation = operation.catch(() => {}).then(() => uploads.disconnected()).then(changed).catch(console.error);
+  });
+  uploads = new Uploads(root, state, bridge);
+  await uploads.folders.recover();
   protocol.handle('salon-media', async request => {
     try {
       const url = new URL(request.url);
@@ -100,69 +76,58 @@ app.whenReady().then(async () => {
     } catch { return new Response('Media unavailable', { status: 404 }); }
   });
   handle('snapshot', snapshot);
-  handle('select', async (id: string, name: string, selected: boolean | null) => {
-    if (selected !== null && typeof selected !== 'boolean') throw new Error('Invalid decision.');
-    if (locked(postFor(id))) throw new Error('This appointment is locked while publishing or after publication.');
-    const item = await appointmentFor(id);
-    if (!item.media.some(file => file.name === name)) throw new Error('Media was not found.');
-    const renamed = await setSelection(root, id, name, selected);
-    state.value.decisions[id] ??= {}; delete state.value.decisions[id][name]; if (selected !== null) state.value.decisions[id][renamed] = selected;
-    if (postFor(id)) postFor(id)!.status = 'draft';
-    await state.save(); return snapshot();
+  handle('redo', async (id: string, reuse?: ReusePost, platform?: Platform) => {
+    await state.redo(root, await uploads.appointment(id), reuse, platformFor(platform));
+    return snapshot();
+  });
+  handle('select', async (id: string, name: string, selected: boolean | null, platform?: Platform) => {
+    await uploads.select(id, platformFor(platform), name, selected);
+    return snapshot();
   });
   handle('settings', async (settings: Settings) => {
     for (const key of ['salon','location','booking','instagram'] as const) if (typeof settings[key] !== 'string' || settings[key].length > 300) throw new Error('Invalid salon settings.');
     settings.instagram = settings.instagram.trim().replace(/^@/, '').toLowerCase();
     if (settings.instagram && !/^[a-z0-9._]{1,30}$/.test(settings.instagram)) throw new Error('Enter an Instagram username, without a URL.');
-    for (const key of ['phone','address','brandHashtag','localHashtags'] as const) if (settings[key] !== undefined && (typeof settings[key] !== 'string' || settings[key]!.length > 300)) throw new Error('Invalid contact or hashtag settings.');
+    for (const key of ['phone','address','brandHashtag','localHashtags','facebook','facebookName'] as const) if (settings[key] !== undefined && (typeof settings[key] !== 'string' || settings[key]!.length > 300)) throw new Error('Invalid contact or hashtag settings.');
+    settings.facebook = pageIdentifier(settings.facebook ?? '');
+    settings.facebookName = settings.facebookName?.trim() ?? '';
+    if (!!settings.facebook !== !!settings.facebookName) throw new Error('Enter both the Facebook Page URL and its exact display name, or leave both blank.');
     state.value.settings = normalizeSettings(settings); await state.save(); return snapshot();
   });
-  handle('approve', async (id: string, caption: string, consent: boolean, services: ServiceId[] = ['general']) => {
-    if (locked(postFor(id))) throw new Error('This appointment is already being published or completed.');
-    if (typeof caption !== 'string' || !caption.trim() || [...caption].length > 2200) throw new Error('Enter a caption of at most 2,200 characters.');
-    if (consent !== true) throw new Error('Confirm client permission before approving.');
-    if (!state.value.settings.instagram) throw new Error('Save your Instagram username in Setup first.');
-    const issues = contactIssues(state.value.settings,caption); if (issues.length) throw new Error(issues.join(' '));
-    if (!Array.isArray(services) || !services.length || services.some(id => !SERVICES.some(service => service.id === id))) throw new Error('Choose the services actually shown in this appointment.');
-    const appointment = await appointmentFor(id);
-    if (appointment.media.some(file => file.selected === null)) throw new Error('Review every photo and video first.');
-    const files = appointment.media.filter(file => file.selected === true).map(file => file.name);
-    await validateUpload(root, appointment, files);
-    state.value.appointments[id] = { ...state.value.appointments[id], instagram: { ...draft(), status: 'ready', caption, services, consent: true, account: state.value.settings.instagram, approvedFiles: files, fingerprints: Object.fromEntries(appointment.media.filter(file => files.includes(file.name)).map(file => [file.name, `${file.size}:${file.modified}`])) } };
-    state.log(id, 'Instagram post approved. Waiting for Start upload.');
-    await state.save(); return snapshot();
+  handle('approve', async (id: string, caption: string, consent: boolean, services?: ServiceId[], platform?: Destination) => {
+    await uploads.approve(id, destination(platform), caption, consent, services);
+    return snapshot();
   });
-  handle('start', async (id: string, tabId: number) => {
-    const post = postFor(id);
-    if (!post || post.status !== 'ready') throw new Error('Approve the post before uploading.');
-    if (Object.values(state.value.appointments).some(entry => ['uploading','attention','uncertain'].includes(entry.instagram.status))) throw new Error('Resolve the existing upload before starting another.');
-    const library = (await scan(root, state.value.decisions)).appointments;
-    const oldest = library.find(item => postFor(item.id)?.status !== 'published');
-    if (oldest?.id !== id) throw new Error('Publish the oldest appointment first.');
-    const appointment = await appointmentFor(id);
-    await validateUpload(root, appointment, post.approvedFiles);
-    if (appointment.media.some(file => file.selected === null) || appointment.media.some(file => file.selected === true && !post.approvedFiles.includes(file.name))) throw new Error('The folder changed. Review and approve it again.');
-    if (post.approvedFiles.some(name => { const file = appointment.media.find(item => item.name === name); return !file || post.fingerprints?.[name] !== `${file.size}:${file.modified}`; })) throw new Error('Approved files changed. Review and approve again.');
-    if (!bridge.status().connected || !bridge.tabs.some(tab => tab.id === tabId)) throw new Error('Choose a connected Instagram tab in Chrome.');
-    post.status = 'uploading'; post.stage = 'start'; post.jobId = randomUUID(); post.tabId = tabId; post.message = 'Opening Instagram composer.';
-    await state.save();
-    try { bridge.send(jobFor(id)); } catch (error) { post.status = 'attention'; post.message = (error as Error).message; await state.save(); }
-    changed(); return snapshot();
+  handle('start', async (id: string, tabId: number, platform?: Destination) => {
+    await uploads.start(id, destination(platform), tabId);
+    return snapshot();
   });
-  handle('resume', async (id: string) => {
-    const post = postFor(id);
-    if (!post || !['attention','uploading'].includes(post.status) || post.stage === 'publish-intent') throw new Error('Check whether the post was published. Do not submit it twice.');
-    if (!bridge.status().connected) throw new Error('Reconnect the Chrome extension.');
-    const appointment = await appointmentFor(id); await validateUpload(root, appointment, post.approvedFiles);
-    if (post.approvedFiles.some(name => { const file = appointment.media.find(item => item.name === name); return !file || post.fingerprints?.[name] !== `${file.size}:${file.modified}`; })) throw new Error('Approved media changed. Restore the original files before continuing.');
-    post.status = 'uploading'; post.message = 'Continuing after your assistance.'; await state.save(); bridge.send(jobFor(id)); return snapshot();
+  handle('resume', async (id: string, platform: Platform, stage: string) => {
+    await uploads.resume(id, platformFor(platform), stage);
+    return snapshot();
   });
-  handle('confirm', async (id: string, url: string) => {
-    const post = postFor(id);
-    if (!post || !['attention','uncertain','uploading'].includes(post.status)) throw new Error('No upload needs confirmation.');
-    if (!validPostURL(url)) throw new Error('Paste the Instagram post or reel URL after checking it is live on your salon account.');
-    post.status = 'published'; post.url = url; post.publishedAt = new Date().toISOString(); post.message = 'You confirmed this post is live.';
-    state.log(id, 'Publication confirmed by the user.'); await state.save(); return snapshot();
+  handle('confirm', async (id: string, url: string, platform?: Destination) => {
+    await uploads.confirm(id, destination(platform), url);
+    return snapshot();
+  });
+  handle('find-tiktok-profile', async () => {
+    if (!activeUpload(state.value)) bridge.findTikTokProfile();
+  });
+  handle('start-tiktok', async (id: string, upload: TikTokUpload) => {
+    await uploads.startTikTok(id, upload);
+    return snapshot();
+  });
+  handle('confirm-tiktok', async (id: string, url: string, caption: string, consent: boolean, services: ServiceId[]) => {
+    await uploads.confirmTikTok(id, url, caption, consent, services);
+    return snapshot();
+  });
+  handle('finish-folder', async (id: string) => {
+    await uploads.folders.finish(id);
+    return snapshot();
+  });
+  handle('open-appointment', async (id: string) => {
+    const error = await shell.openPath(await uploads.folders.pendingPath(id));
+    if (error) throw new Error(error);
   });
   handle('open-folder', async (which: string) => {
     const folders: Record<string,string> = { pending: path.join(root, 'Pending'), done: path.join(root, 'Done'), extension: path.join(root, 'chrome-extension') };
@@ -194,7 +159,7 @@ app.whenReady().then(async () => {
       const undone = await window.salon.snapshot();
       if (!undone.appointments[0].media.some(item => item.name === 'look-02.png' && item.selected === null)) throw new Error('Undo failed.');
       await window.salon.select(id,'look-02.png',true);
-      await window.salon.saveSettings({salon:'Sample salon',location:'Sample town',booking:'DM to book.',instagram:'sample_salon',phone:'+94 71 000 0000'});
+      await window.salon.saveSettings({salon:'Sample salon',location:'Sample town',booking:'DM to book.',instagram:'sample_salon',facebook:'https://www.facebook.com/Example.Salon/',facebookName:'Sample salon',phone:'+94 71 000 0000'});
       const approved = await window.salon.approve(id,'Sample approved caption. Sample town. +94 71 000 0000',true,['makeup']);
       if (approved.store.appointments[id].instagram.status !== 'ready') throw new Error('Approval failed.');
       document.querySelector('[title="Refresh folders"]').click();
@@ -203,7 +168,78 @@ app.whenReady().then(async () => {
     await new Promise(resolve => setTimeout(resolve, 1000));
     const details = await window.webContents.executeJavaScript("({ title: document.title, text: document.body.innerText.slice(0, 600), nodeExposed: typeof window.require !== 'undefined', mediaLoaded: !!document.querySelector('.media-stage img')?.naturalWidth })");
     await fs.writeFile(path.join(projectRoot, '.local', 'smoke.png'), (await window.webContents.capturePage()).toPNG());
-    console.log(JSON.stringify({ smoke: result ? 'passed' : 'failed', ...details, workflow }));
+    window.setSize(1100, 740);
+    const queue = await window.webContents.executeJavaScript(`(async () => {
+      const find = selector => document.querySelector(selector);
+      async function waitFor(selector) {
+        for (let i = 0; i < 100; i++) {
+          if (find(selector)) return find(selector);
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        throw new Error('Missing ' + selector);
+      }
+      await waitFor('.status-pill.ready');
+      for (const button of document.querySelectorAll('.redo-job, .queue-actions button, .caption-actions button')) {
+        const rect = button.getBoundingClientRect();
+        if (rect.top < 0 || rect.bottom > innerHeight || !button.contains(document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2))) {
+          throw new Error('Action out of view: ' + button.textContent);
+        }
+      }
+      const initial = find('textarea').value;
+      find('.platform.facebook').click();
+      await waitFor('.platform.facebook[aria-pressed="true"]');
+      if (find('textarea').value !== initial || find('.consent input').checked || !find('.post-buttons button').disabled) throw new Error('Facebook must reuse the caption but require separate consent.');
+      find('.consent input').click();
+      (await waitFor('.post-buttons button:enabled')).click();
+      await waitFor('.status-pill.ready');
+      const approved = await window.salon.snapshot();
+      const entry = approved.store.appointments[approved.appointments[0].id];
+      if (entry.instagram.status !== 'ready' || entry.facebook?.account !== 'example.salon' || entry.facebook.jobId || entry.facebook.caption !== initial) throw new Error('Facebook approval was not independent.');
+      find('.redo-job').click();
+      (await waitFor('dialog[open] button[type="submit"]')).click();
+      await waitFor('.status-pill.draft');
+      if (find('.consent input').checked || find('.media-dot.yes') === null) throw new Error('Facebook reset lost shared media or retained consent.');
+      find('.platform.instagram').click();
+      await waitFor('.platform.instagram[aria-pressed="true"]');
+      if (find('textarea').value !== initial || !find('.consent input').checked) throw new Error('Facebook reset changed Instagram.');
+      find('.redo-job').click();
+      (await waitFor('dialog[open] button[type="button"]')).click();
+      await waitFor('.status-pill.ready');
+      find('.exclude').click();
+      await waitFor('.undo:enabled');
+      find('.caption-actions button').click();
+      find('.redo-job').click();
+      (await waitFor('dialog[open] button[type="submit"]')).click();
+      await waitFor('.banner.success');
+      await waitFor('.redo-job:enabled');
+      const snapshot = await window.salon.snapshot();
+      const item = snapshot.appointments[0];
+      const post = snapshot.store.appointments[item.id].instagram;
+      if (post.status !== 'draft' || post.jobId || post.consent || post.caption || item.media.some(file => file.selected !== null || file.name !== file.originalName)) throw new Error('Redo did not clear the job.');
+      if (!find('.undo').disabled || !find('[aria-label="Previous media"]').disabled || find('.consent input').checked || !find('.service-picker input').checked || !/salon styling/i.test(find('textarea').value)) throw new Error('Redo did not reset the editor.');
+      return { redo: 'passed', facebook: 'passed' };
+    })()`);
+    // Simulate an existing Facebook publication and a second appointment
+    // awaiting its last platform. These live only under the smoke-test root.
+    const first = 'Sample appointment - 2026-01-01';
+    const second = 'Second appointment - 2026-01-02';
+    const third = 'Third appointment - 2026-01-02';
+    const published = { ...draft(), status: 'published' as const, caption: 'Sample Facebook post', consent: true, approvedFiles: ['look-01.png'] };
+    await fs.mkdir(path.join(root, 'Pending', 'Empty - 2025-01-01'));
+    for (const id of [second, third]) {
+      await fs.mkdir(path.join(root, 'Pending', id));
+      await fs.copyFile(path.join(root, 'Pending', first, 'look-01.png'), path.join(root, 'Pending', id, 'look-01.png'));
+    }
+    state.value.appointments[first] = { instagram: draft(), facebook: published };
+    state.value.appointments[second] = { instagram: published, facebook: published };
+    state.value.decisions[first] = { 'look-01.png': true, 'look-02.png': false };
+    state.value.decisions[second] = { 'look-01.png': true };
+    await state.save();
+    changed();
+    const folderChecks = await fs.readFile(path.join(projectRoot, 'scripts', 'test-folder-queue.js'), 'utf8');
+    await window.webContents.executeJavaScript(folderChecks);
+    for (const id of [first, second]) await plainFile(path.join(root, 'Done', id, 'look-01.png'));
+    console.log(JSON.stringify({ smoke: result ? 'passed' : 'failed', ...details, workflow, ...queue, folders: 'passed' }));
     app.exit(result && !details.nodeExposed && details.mediaLoaded && workflow.noUpload ? 0 : 1);
   }
 }).catch(error => { console.error(error); app.exit(1); });

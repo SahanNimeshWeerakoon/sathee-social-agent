@@ -35,10 +35,8 @@ Meta's discovery guidance includes location-based and business-related tags: htt
 
 Those sources support the selection approach. The precise salon tag sets above are our editorial choices; the sources do not establish how often these particular tags are searched in Sri Lanka.
 
-## Repair the first post
+## Review your first caption
 
-Use `Client 001 - caption.txt` as the replacement caption. In Instagram, open the existing post, choose the three-dot menu, then **Edit**, replace the caption and save. Keep the existing media and post. The app's Copy caption feature prepares replacement text; it does not edit a live post automatically.
+Use [the sample makeup caption](Client%20001%20-%20caption.txt) as a starting point. Select the services shown in your photos, then choose **Generate caption & hashtags**. Check the booking number, location and tags before approving the draft.
 
-## Prevent another missing caption
-
-The extension now blurs the editor using a real Tab key event, checks that the multiline caption remains intact, and pauses before sharing. Inspect the caption, contacts and tags in Chrome, then click **Caption checked — publish** in the app. The final Share uses a trusted browser mouse click. These changes address editor-state/submit timing as a possible cause; the original live failure has not been definitively reproduced against Instagram itself. Check the caption on the published post too.
+For Instagram, the extension checks that the caption remains in the editor after focus moves away, then pauses. Review the full caption and media in Chrome before choosing **Caption checked — publish** in the app. Check the caption on the live post after sharing. If it needs a correction, use **Copy caption** in the app and **Edit** on Instagram.
