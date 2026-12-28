@@ -144,3 +144,12 @@ test('a changed caption at final review never reaches Share', async () => {
   await assert.rejects(runInstagram({...job(),caption:'Changed approved caption',stage:'review'},async () => {},async () => {}),/differs from the approved text/);
   assert.equal(actions.includes('share'),false);
 });
+test('caption replacement uses Command+A on Mac and Control+A on Windows', async () => {
+  const { runInstagram } = await modulePromise;
+  for (const os of ['win','mac'] as const) {
+    const actions = chromeMock('salon',{os});
+    await runInstagram(job(),async(item: any,_status: string,stage: string) => { item.stage = stage; },async () => {});
+    assert.ok(actions.includes(os === 'mac' ? 'select-all:4:selectAll' : 'select-all:2:'));
+    assert.equal(actions.includes('share'),false);
+  }
+});
