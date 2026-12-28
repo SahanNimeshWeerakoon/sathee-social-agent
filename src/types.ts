@@ -9,7 +9,7 @@ export interface Post { status: PostStatus; caption: string; services?: ServiceI
 export interface Settings { salon: string; location: string; booking: string; instagram: string; facebook?: string; facebookName?: string; phone?: string; address?: string; brandHashtag?: string; localHashtags?: string }
 export interface FolderPosts { instagram: Post; facebook?: Post; tiktok?: Post }
 export interface CompletedFolder { id: string; at: string; posts: FolderPosts; decisions: Record<string,boolean> }
-export interface Store { version: 1; settings: Settings; decisions: Record<string, Record<string,boolean>>; appointments: Record<string, FolderPosts>; completed?: CompletedFolder[]; movingToDone?: string; history: { at: string; appointment: string; message: string }[] }
+export interface Store { version: 1; settings: Settings; decisions: Record<string, Record<string,boolean>>; appointments: Record<string, FolderPosts>; completed?: CompletedFolder[]; movingToDone?: string; movingToSkipped?: string; history: { at: string; appointment: string; message: string }[] }
 export interface BridgeStatus { connected: boolean; extensionId?: string; pairingCode: string; hasTikTokHome?: boolean; tabs: { id: number; title: string; url: string }[] }
 export interface Snapshot { root: string; appointments: Appointment[]; warnings: string[]; store: Store; bridge: BridgeStatus; extensionPath: string }
 export interface Job { platform: Platform; pageName?: string; id: string; appointmentId: string; tabId: number; files: string[]; caption: string; account: string; stage: string; publishTikTok?: boolean; tiktokEditor?: TikTokEditor }
@@ -28,8 +28,9 @@ export interface DesktopAPI {
   startTikTok(appointment: string, upload: TikTokUpload): Promise<Snapshot>;
   confirmTikTok(appointment: string, url: string, caption: string, consent: boolean, services: ServiceId[]): Promise<Snapshot>;
   finishFolder(appointment: string): Promise<Snapshot>;
+  skipFolder(appointment: string): Promise<Snapshot>;
   openAppointment(appointment: string): Promise<void>;
-  openFolder(which: 'pending' | 'done' | 'extension'): Promise<void>;
+  openFolder(which: 'pending' | 'done' | 'skipped' | 'extension'): Promise<void>;
   copyPairingCode(): Promise<void>;
   copyCaption(caption: string): Promise<void>;
   onChange(callback: () => void): () => void;

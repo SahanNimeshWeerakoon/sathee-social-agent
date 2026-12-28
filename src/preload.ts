@@ -13,6 +13,7 @@ const api: DesktopAPI = {
   startTikTok: (...args) => ipcRenderer.invoke('start-tiktok', ...args),
   confirmTikTok: (...args) => ipcRenderer.invoke('confirm-tiktok', ...args),
   finishFolder: id => ipcRenderer.invoke('finish-folder', id),
+  skipFolder: id => ipcRenderer.invoke('skip-folder', id),
   openAppointment: id => ipcRenderer.invoke('open-appointment', id),
   openFolder: which => ipcRenderer.invoke('open-folder', which),
   copyPairingCode: () => ipcRenderer.invoke('copy-code'),

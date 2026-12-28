@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import type { Snapshot, DesktopAPI, Settings, ServiceId, ReusePost, Destination, Platform, Post } from '../types';
 import { SERVICES, generateCaption, contactIssues } from '../captions';
 import { activeUpload, canReuse, captionTemplate, keepSharedMedia, labels, locked as isLocked, matchesSettings, matchesTab, pendingUpload, platforms, publishedPlatforms, redoBlocker, reviewedTikTokEditor } from '../post';
-import { JobDialog } from './JobDialog';
+import { JobDialog, type JobDialogKind } from './JobDialog';
 import { tiktokProfile } from '../../chrome-extension/platforms';
 import './style.css';
 import './captions.css';
@@ -35,7 +35,7 @@ function App() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
-  const [dialog, setDialog] = useState<{ kind: 'redo' | 'confirm' | 'finish'; id: string }>();
+  const [dialog, setDialog] = useState<{ kind: JobDialogKind; id: string }>();
   const composePanel = useRef<HTMLElement>(null);
   const [undo, setUndo] = useState<{ appointment: string; name: string; selected: boolean | null }[]>([]);
   const pointer = useRef<number | null>(null);
@@ -68,8 +68,10 @@ function App() {
     const previous = completedCount.current;
     completedCount.current = completed.length;
     if (previous === undefined || previous >= completed.length) return;
-    const { id } = completed[completed.length - 1];
-    const next = data.appointments[0];
+    advanceQueue(data, completed[completed.length - 1].id, 'Done');
+  }, [data]);
+  function advanceQueue(snapshot: Snapshot, id: string, destination: 'Done' | 'Skipped') {
+    const next = snapshot.appointments[0];
     setDialog(undefined);
     setSelected(next?.id ?? '');
     setIndex(0);
@@ -81,10 +83,10 @@ function App() {
       setServiceChoices(values => withoutAppointment(values, key));
       setConsents(values => withoutAppointment(values, key));
     }
-    const published = next && publishedPlatforms(data.store.appointments[next.id]);
+    const published = next && publishedPlatforms(snapshot.store.appointments[next.id]);
     if (published?.length) setPlatform(published[0]);
-    setNotice(`Moved ${id} to Done. ${next ? 'Next up is ' + next.id + '.' : 'No more folders with media in Pending.'}`);
-  }, [data]);
+    setNotice(`Moved ${id} to ${destination}. ${next ? 'Next up is ' + next.id + '.' : 'No more folders with media in Pending.'}`);
+  }
   const label = labels[platform];
   const active = data && activeUpload(data.store);
   const oldest = data?.appointments[0];
@@ -102,6 +104,7 @@ function App() {
   const media = appointment?.media[Math.min(index, Math.max(0, (appointment?.media.length ?? 1) - 1))];
   const locked = isLocked(post);
   const mediaLocked = locked || !!otherActive;
+  const showSkip = !!appointment && appointment.id === oldest?.id && published.length === 0;
   const redoReason = canReuse(post) ? undefined : redoBlocker(post, platform);
   const ready = post?.status === 'ready';
   const included = appointment?.media.filter(file => post?.status === 'published' ? post.approvedFiles.includes(file.originalName) : file.selected === true) ?? [];
@@ -145,10 +148,11 @@ function App() {
   }, [hasHome, discoverProfile, profileLookup]);
   const approved = platform !== 'tiktok' && ready && matchesSettings(platform, post, data!.store.settings) && caption === post.caption && consent === post.consent && services.join(',') === (post.services ?? ['general']).join(',');
   useEffect(() => {
-    if (dialog && (dialog.id !== appointment?.id || (dialog.kind === 'confirm' && post?.status === 'published'))) {
+    if (dialog && (dialog.id !== appointment?.id || (dialog.kind === 'confirm' && post?.status === 'published') ||
+      (dialog.kind === 'skip' && (!showSkip || mediaLocked)))) {
       setDialog(undefined);
     }
-  }, [dialog, appointment?.id, post?.status]);
+  }, [dialog, appointment?.id, post?.status, showSkip, mediaLocked]);
   function tabPrompt(platform: Destination, available: number) {
     if (available) return 'Choose a tab in Chrome';
     return platform === 'facebook' ? 'Open your saved Page in Chrome' : 'Open an Instagram tab in Chrome';
@@ -203,6 +207,7 @@ function App() {
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
   });
   if (!data) return <main className="loading"><div className="brand-mark">S</div><h1>Opening your studio…</h1>{error && <p role="alert">{error}</p>}</main>;
+  const caughtUp = !appointment && (data.store.completed?.length || data.store.history.length);
   const openPending = <button className="button ghost" onClick={() => action(() => window.salon.openFolder('pending'))}>＋ Open Pending</button>;
   const copyCaption = <button className="button secondary"
     disabled={busy || !caption.trim()} onClick={() => action(() => window.salon.copyCaption(caption), 'Caption copied.')}>Copy caption</button>;
@@ -213,7 +218,8 @@ function App() {
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark">S<span>✦</span></div><div>Social Studio<small>YOUR SALON, IN THE SPOTLIGHT</small></div></div>
       <nav><button className={page === 'queue' ? 'nav active' : 'nav'} onClick={() => setPage('queue')}><span>▧</span> Content queue <b>{data.appointments.length}</b></button><button className={page === 'history' ? 'nav active' : 'nav'} onClick={() => setPage('history')}><span>◷</span> Activity</button><button className={page === 'setup' ? 'nav active' : 'nav'} onClick={() => setPage('setup')}><span>⚙</span> Setup</button>
-        <button className="nav" onClick={() => action(() => window.salon.openFolder('done'))}><span>✓</span> Open Done</button></nav>
+        <button className="nav" onClick={() => action(() => window.salon.openFolder('done'))}><span>✓</span> Open Done</button>
+        <button className="nav" onClick={() => action(() => window.salon.openFolder('skipped'))}><span>↷</span> Open Skipped</button></nav>
       <div className="side-label">APPOINTMENTS <button title="Refresh folders" onClick={refresh}>↻</button></div>
       <div className="appointment-list">{data.appointments.length === 0 ? <p className="side-empty">Your next transformation starts with a folder.</p> : data.appointments.map(item => {
         const posts = data.store.appointments[item.id];
@@ -235,12 +241,16 @@ function App() {
           {([['salon','Salon name','e.g. Sathee Hair and Bridal Studio'],['location','Town or area','e.g. Battaramulla Koswatta'],['phone','Booking phone number','e.g. +94 71 261 0012'],['address','Full street address','Enter the address customers should visit'],['booking','Booking call to action','e.g. Call or message us to book your appointment.'],['brandHashtag','Your salon hashtag','e.g. #SatheeHairAndBridalStudio'],['localHashtags','Local hashtags (up to two)','e.g. #Battaramulla #Koswatta'],['instagram','Instagram username','Your username, without @'],['facebook','Facebook Page URL, username or ID','https://www.facebook.com/YourSalon'],['facebookName','Facebook Page display name','Exact name shown in Create post']] as const).map(([key,label,placeholder]) => <label className="field" key={key}>{label}<input value={settings[key] ?? ''} placeholder={placeholder} maxLength={300} onChange={event => setSettings({ ...settings, [key]: event.target.value })}/></label>)}<p className="footnote">Captions use your full address when supplied, otherwise your town or area. Choose services per appointment so hashtags match the actual work.</p><button className="button primary" disabled={busy}>Save details</button></form>}</section>
         <section className="panel"><h2>02 <span>Connect Chrome</span></h2><ol className="instructions"><li>Open <strong>chrome://extensions</strong> in your Chrome profile and enable <strong>Developer mode</strong>.</li><li>Click <strong>Load unpacked</strong> and select the extension folder below.</li><li>Open the <strong>Salon Social Studio</strong> extension. Paste the pairing code, then click <strong>Connect</strong>.</li><li>Open Instagram, your Facebook Page timeline, TikTok Home or your own TikTok profile in English.</li></ol><div className="path">{data.extensionPath}</div><div className="button-row"><button className="button secondary" onClick={() => action(() => window.salon.openFolder('extension'))}>Open extension folder</button><button className="button primary" onClick={() => action(() => window.salon.copyPairingCode(), 'Pairing code copied. Paste it in the Chrome extension. Keep it private.')}>Copy pairing code</button></div><p className="footnote">Already paired? Reload the extension and allow access to the platforms you use. Chrome shows a debugging banner while the app selects approved files and fills the post.</p><div className="connection-card"><span className={`connection-dot ${data.bridge.connected ? 'online' : ''}`}/>{data.bridge.connected ? `${data.bridge.tabs.length} social media tabs connected` : 'Waiting for your extension'}</div></section></div>
         <section className="panel compact"><h2>03 <span>Add your first appointment</span></h2><p>Create a folder in Pending named <code>Client name - YYYY-MM-DD</code>, such as <code>Client 001 - 2024-11-28</code>. Copy in your photos and videos, wait for copying to finish, then open Content queue. Choose up to 10 JPG/PNG photos or one edited MP4 video.</p><p>Your media stays on this computer until you click Start upload. Only the selected platform receives the included files.</p></section>
-      </div> : page === 'history' ? <div className="page-content"><div className="eyebrow">EVERY STEP, ACCOUNTED FOR</div><h1>Your activity.</h1><p className="intro">Approvals, uploads, and moments that need your attention.</p><section className="panel">{data.store.history.length ? data.store.history.map((entry, i) => <div className="history" key={`${entry.at}-${i}`}><time>{new Date(entry.at).toLocaleString()}</time><div><strong>{entry.appointment}</strong><p>{entry.message}</p></div></div>) : <div className="empty-inline">No uploads yet. Your first post will start the story.</div>}</section></div> : !appointment && data.store.completed?.length ? <div className="empty-state">
+      </div> : page === 'history' ? <div className="page-content"><div className="eyebrow">EVERY STEP, ACCOUNTED FOR</div><h1>Your activity.</h1><p className="intro">Approvals, uploads, and moments that need your attention.</p><section className="panel">{data.store.history.length ? data.store.history.map((entry, i) => <div className="history" key={`${entry.at}-${i}`}><time>{new Date(entry.at).toLocaleString()}</time><div><strong>{entry.appointment}</strong><p>{entry.message}</p></div></div>) : <div className="empty-inline">No uploads yet. Your first post will start the story.</div>}</section></div> : caughtUp ? <div className="empty-state">
         <div className="empty-art">✓</div>
         <div className="eyebrow">CONTENT QUEUE</div>
         <h1>All caught up.</h1>
         <p>No folders with photos or videos are waiting in Pending.</p>
-        <div className="button-row">{openPending}<button className="button primary" onClick={() => action(() => window.salon.openFolder('done'))}>Open Done</button></div>
+        <div className="button-row">
+          {openPending}
+          <button className="button secondary" onClick={() => action(() => window.salon.openFolder('skipped'))}>Open Skipped</button>
+          <button className="button primary" onClick={() => action(() => window.salon.openFolder('done'))}>Open Done</button>
+        </div>
       </div> : !appointment ? <div className="empty-state"><div className="empty-art">▧<span>✦</span></div><div className="eyebrow">FROM CAMERA ROLL TO CLIENT BOOKINGS</div><h1>Beautiful work deserves<br/>to be seen.</h1><p>Add an appointment folder to Pending.<br/>We’ll bring the oldest appointment here for review.</p><div className="folder-example">Pending / <strong>Client 001 - 2024-11-28</strong></div><div className="button-row"><button className="button primary" onClick={() => action(() => window.salon.openFolder('pending'))}>Open Pending folder ↗</button><button className="button secondary" onClick={() => setPage('setup')}>Set up Chrome</button></div><small>You choose the media. You start the upload. We handle the steps.</small></div> : <div className="page-content queue-content">
         <div className="title-row">
           <div className="job-title">
@@ -252,6 +262,9 @@ function App() {
             onClick={() => setDialog({ kind: 'redo', id: appointment.id })}>
             <span aria-hidden="true">↻</span> Redo job
           </button>
+          {showSkip && <button className="button secondary skip-folder" disabled={busy || mediaLocked}
+            title={mediaLocked ? 'Resolve the current upload first.' : 'Move this entire folder to Skipped without posting'}
+            onClick={() => setDialog({ kind: 'skip', id: appointment.id })}>Skip folder</button>}
           {published.length > 0 && post?.status !== 'published' ? finishFolder : openPending}
         </div>
         {data.warnings.length > 0 && <div className="queue-warnings">{data.warnings.map(text => <div className="banner warning" key={text}>{text}</div>)}</div>}
@@ -373,7 +386,7 @@ function App() {
                   {active ? <button className="button secondary" onClick={() => switchPlatform(active.platform, active.id)}>View {labels[active.platform]} upload</button> :
                   <button className="button primary start-tiktok"
                     disabled={!tiktokReady || !data.bridge.connected || !tiktokAccount || captionIssues.length > 0 || appointment.id !== oldest?.id}
-                    title={appointment.id !== oldest?.id ? 'Publish the oldest appointment first.' : undefined}
+                    title={appointment.id !== oldest?.id ? 'Finish or skip the oldest appointment first.' : undefined}
                     onClick={() => action(() => window.salon.startTikTok(appointment.id, {
                       account: tiktokAccount!, tabId: chosenTab, caption, consent, services,
                       media: included.map(({ name, size, modified }) => ({ name, size, modified }))
@@ -398,7 +411,7 @@ function App() {
                 {active ? <button className="button secondary" onClick={() => switchPlatform(active.platform, active.id)}>View {labels[active.platform]} upload</button> :
                 ready && configured && (data.bridge.connected
                   ? <button className={`button ${approved ? 'primary' : 'secondary'}`}
-                      title={appointment.id !== oldest?.id ? 'Publish the oldest appointment first.' : undefined}
+                      title={appointment.id !== oldest?.id ? 'Finish or skip the oldest appointment first.' : undefined}
                       disabled={busy || !approved || !chosenTab || appointment.id !== oldest?.id || captionIssues.length > 0 || remaining > 0}
                       onClick={() => { setSelected(appointment.id); action(() => window.salon.start(appointment.id, chosenTab, platform)); }}>Start {label} upload <span aria-hidden="true">↗</span></button>
                   : <button className="button primary" onClick={() => setPage('setup')}>Connect Chrome to upload</button>)}
@@ -450,6 +463,11 @@ function App() {
             setDialog(undefined);
             if (dialog.kind === 'redo') redo(dialog.id, reuse);
             else if (dialog.kind === 'finish') action(() => window.salon.finishFolder(dialog.id));
+            else if (dialog.kind === 'skip') action(async () => {
+              const result = await window.salon.skipFolder(dialog.id);
+              advanceQueue(result, dialog.id, 'Skipped');
+              return result;
+            });
             else if (platform === 'tiktok') action(() => window.salon.confirmTikTok(dialog.id, url, caption, consent, services));
             else action(() => window.salon.confirm(dialog.id, url, platform));
           }}/>}

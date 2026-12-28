@@ -49,7 +49,7 @@ test('Facebook first keeps the same folder and offers its caption without reusin
   await folders.afterPublication(id);
   const queue = await folders.queue();
   assert.deepEqual(queue.appointments.map(item => item.id), [id, tied, later]);
-  assert.match(queue.warnings.join(' '), /Skipped 1 folder/);
+  assert.match(queue.warnings.join(' '), /1 folder in Pending has no photos or videos/);
   entry.facebook = draft();
   assert.equal((await folders.queue()).appointments[0].id, tied);
 });
@@ -73,6 +73,92 @@ test('manual completion preserves all files and publication history, skips remai
   const queue = new Folders(root, state);
   await queue.recover();
   assert.equal((await queue.queue()).appointments.find(item => item.id === id)?.media[0].selected, null);
+});
+
+test('skip moves untouched and approved folders intact without recording a publication', async t => {
+  const { root, source, state, folders } = await fixture(t);
+  state.value.appointments[id] = { instagram: { ...draft(), status: 'ready', consent: true, approvedFiles: ['one.jpg'] } };
+  await folders.skip(tied);
+  assert.equal((await folders.queue()).appointments[0].id, id);
+  assert.equal(state.value.appointments[id].instagram.status, 'ready');
+  assert.equal(await fs.readFile(path.join(root, 'Skipped', tied, 'one.jpg'), 'utf8'), 'media');
+
+  await fs.mkdir(path.join(source, 'extras'));
+  await fs.writeFile(path.join(source, 'extras', 'details.txt'), 'keep');
+  await folders.skip(id);
+  const target = path.join(root, 'Skipped', id);
+  await assert.rejects(fs.stat(source), { code: 'ENOENT' });
+  assert.deepEqual((await fs.readdir(target)).sort(), ['deselected-unused.png', 'extras', 'notes.txt', 'one.jpg']);
+  assert.equal(await fs.readFile(path.join(target, 'extras', 'details.txt'), 'utf8'), 'keep');
+  const saved = (await StateFile.load(root)).value;
+  assert.equal(saved.appointments[id], undefined);
+  assert.equal(saved.decisions[id], undefined);
+  assert.equal(saved.completed, undefined);
+  assert.equal(saved.movingToSkipped, undefined);
+  assert.equal(saved.history[0].appointment, id);
+  assert.match(saved.history[0].message, /Moved folder to Skipped/);
+  assert.deepEqual((await folders.queue()).appointments.map(item => item.id), [later]);
+  await folders.skip(later);
+  assert.equal((await folders.queue()).appointments.length, 0);
+  assert.ok((await fs.stat(path.join(root, 'Pending', empty))).isDirectory());
+});
+
+test('skip requires the current oldest unpublished folder and no unresolved uploads', async t => {
+  const { root, state, folders } = await fixture(t);
+  await assert.rejects(folders.skip(id), /published post/);
+  await assert.rejects(folders.skip(tied), /oldest/);
+  await assert.rejects(folders.skip(later), /oldest/);
+  await assert.rejects(folders.skip('../' + id), /oldest|Invalid/);
+  delete state.value.appointments[id];
+  for (const status of ['uploading', 'attention', 'uncertain'] as const) {
+    state.value.appointments[tied] = { instagram: draft(), tiktok: { ...draft(), status } };
+    await assert.rejects(folders.skip(tied), /outstanding upload/);
+  }
+  delete state.value.appointments[tied];
+  assert.equal((await folders.queue()).appointments[0].id, tied);
+  await fs.writeFile(path.join(root, 'Pending', empty, 'new.jpg'), 'older');
+  await assert.rejects(folders.skip(tied), /oldest/);
+  assert.equal(state.value.history.length, 0);
+  assert.equal((await folders.queue()).appointments.length, 4);
+});
+
+test('skip refuses linked destinations and name conflicts without clearing reviews', async t => {
+  const { root, state, folders, source } = await fixture(t);
+  state.value.appointments[id] = { instagram: draft() };
+  const skipped = path.join(root, 'Skipped');
+  await fs.symlink(path.join(root, 'Pending'), skipped, 'dir');
+  await assert.rejects(folders.skip(tied), /regular folder/);
+  await fs.unlink(skipped);
+  await folders.skip(tied);
+  const target = path.join(skipped, id);
+  await fs.mkdir(target);
+  await assert.rejects(folders.skip(id), /already exists in Skipped/);
+  assert.deepEqual(await fs.readdir(target), []);
+  assert.equal(await fs.readFile(path.join(source, 'one.jpg'), 'utf8'), 'media');
+  assert.equal(state.value.decisions[id]['one.jpg'], true);
+  assert.equal(state.value.appointments[id].instagram.status, 'draft');
+  assert.equal((await folders.queue()).appointments[0].id, id);
+});
+
+test('restart only finalizes a skip if the rename succeeded, even without a draft', async t => {
+  for (const moved of [false, true]) {
+    const { root, source, state } = await fixture(t);
+    delete state.value.appointments[id];
+    state.value.movingToSkipped = id;
+    await state.save();
+    if (moved) {
+      await fs.mkdir(path.join(root, 'Skipped'));
+      await fs.rename(source, path.join(root, 'Skipped', id));
+    }
+    const loaded = await StateFile.load(root);
+    const folders = new Folders(root, loaded);
+    await folders.recover();
+    await folders.recover();
+    assert.equal(loaded.value.movingToSkipped, undefined);
+    assert.equal(loaded.value.history.length, moved ? 1 : 0);
+    assert.equal(loaded.value.decisions[id]?.['one.jpg'], moved ? undefined : true);
+    assert.equal((await folders.queue()).appointments.some(item => item.id === id), !moved);
+  }
 });
 
 test('all three confirmed by TikTok link, Instagram link or Facebook event move automatically', async t => {

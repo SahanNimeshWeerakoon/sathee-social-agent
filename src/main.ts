@@ -42,6 +42,7 @@ function handle(name: string, action: (...args: any[]) => Promise<any>) {
 app.whenReady().then(async () => {
   await fs.mkdir(path.join(root, 'Pending'), { recursive: true });
   await fs.mkdir(path.join(root, 'Done'), { recursive: true });
+  await fs.mkdir(path.join(root, 'Skipped'), { recursive: true });
   if (isSmoke) {
     const folder = path.join(root, 'Pending', 'Sample appointment - 2026-01-01');
     await fs.mkdir(folder, { recursive: true });
@@ -125,12 +126,16 @@ app.whenReady().then(async () => {
     await uploads.folders.finish(id);
     return snapshot();
   });
+  handle('skip-folder', async (id: string) => {
+    await uploads.folders.skip(id);
+    return snapshot();
+  });
   handle('open-appointment', async (id: string) => {
     const error = await shell.openPath(await uploads.folders.pendingPath(id));
     if (error) throw new Error(error);
   });
   handle('open-folder', async (which: string) => {
-    const folders: Record<string,string> = { pending: path.join(root, 'Pending'), done: path.join(root, 'Done'), extension: path.join(root, 'chrome-extension') };
+    const folders: Record<string,string> = { pending: path.join(root, 'Pending'), done: path.join(root, 'Done'), skipped: path.join(root, 'Skipped'), extension: path.join(root, 'chrome-extension') };
     if (!folders[which]) throw new Error('Invalid folder.');
     const error = await shell.openPath(folders[which]); if (error) throw new Error(error);
   });
@@ -179,7 +184,7 @@ app.whenReady().then(async () => {
         throw new Error('Missing ' + selector);
       }
       await waitFor('.status-pill.ready');
-      for (const button of document.querySelectorAll('.redo-job, .queue-actions button, .caption-actions button')) {
+      for (const button of document.querySelectorAll('.title-row button, .queue-actions button, .caption-actions button')) {
         const rect = button.getBoundingClientRect();
         if (rect.top < 0 || rect.bottom > innerHeight || !button.contains(document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2))) {
           throw new Error('Action out of view: ' + button.textContent);
@@ -224,12 +229,15 @@ app.whenReady().then(async () => {
     const first = 'Sample appointment - 2026-01-01';
     const second = 'Second appointment - 2026-01-02';
     const third = 'Third appointment - 2026-01-02';
+    const toSkip = 'Skip sample - 2026-01-03';
+    const last = 'Last appointment - 2026-01-04';
     const published = { ...draft(), status: 'published' as const, caption: 'Sample Facebook post', consent: true, approvedFiles: ['look-01.png'] };
     await fs.mkdir(path.join(root, 'Pending', 'Empty - 2025-01-01'));
-    for (const id of [second, third]) {
+    for (const id of [second, third, toSkip, last]) {
       await fs.mkdir(path.join(root, 'Pending', id));
       await fs.copyFile(path.join(root, 'Pending', first, 'look-01.png'), path.join(root, 'Pending', id, 'look-01.png'));
     }
+    await fs.copyFile(path.join(root, 'Pending', first, 'look-02.png'), path.join(root, 'Pending', toSkip, 'look-02.png'));
     state.value.appointments[first] = { instagram: draft(), facebook: published };
     state.value.appointments[second] = { instagram: published, facebook: published };
     state.value.decisions[first] = { 'look-01.png': true, 'look-02.png': false };
@@ -238,7 +246,8 @@ app.whenReady().then(async () => {
     changed();
     const folderChecks = await fs.readFile(path.join(projectRoot, 'scripts', 'test-folder-queue.js'), 'utf8');
     await window.webContents.executeJavaScript(folderChecks);
-    for (const id of [first, second]) await plainFile(path.join(root, 'Done', id, 'look-01.png'));
+    for (const id of [first, second, third]) await plainFile(path.join(root, 'Done', id, 'look-01.png'));
+    for (const id of [toSkip, last]) await plainFile(path.join(root, 'Skipped', id, 'look-01.png'));
     console.log(JSON.stringify({ smoke: result ? 'passed' : 'failed', ...details, workflow, ...queue, folders: 'passed' }));
     app.exit(result && !details.nodeExposed && details.mediaLoaded && workflow.noUpload ? 0 : 1);
   }

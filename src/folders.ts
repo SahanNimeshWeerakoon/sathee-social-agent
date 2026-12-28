@@ -4,6 +4,8 @@ import { parseFolder, safeChild, scan } from './library';
 import { labels, pendingUpload, platforms, publishedPlatforms } from './post';
 import type { StateFile } from './state';
 
+type FolderDestination = 'Done' | 'Skipped';
+
 async function statIfPresent(file: string) {
   try { return await fs.lstat(file); }
   catch (error) {
@@ -31,7 +33,7 @@ export class Folders {
     const count = (id: string) => publishedPlatforms(this.state.value.appointments[id]).length;
     items.sort((a, b) => a.date.localeCompare(b.date) || count(b.id) - count(a.id) || a.id.localeCompare(b.id));
     const empty = appointments.length - items.length;
-    if (empty) warnings.push(`Skipped ${empty} ${empty === 1 ? 'folder' : 'folders'} without photos or videos.`);
+    if (empty) warnings.push(`${empty} ${empty === 1 ? 'folder in Pending has' : 'folders in Pending have'} no photos or videos.`);
     for (const item of items) {
       const error = this.errors.get(item.id);
       if (error && count(item.id) === platforms.length) warnings.push(error);
@@ -48,50 +50,71 @@ export class Folders {
     return folder;
   }
 
-  private archive(id: string) {
+  private archive(id: string, destination: FolderDestination) {
     const store = this.state.value;
-    const posts = store.appointments[id];
-    const published = publishedPlatforms(posts).map(key => labels[key]);
-    store.completed ??= [];
-    store.completed.push({ id, at: new Date().toISOString(), posts, decisions: store.decisions[id] ?? {} });
+    if (destination === 'Done') {
+      const posts = store.appointments[id];
+      const published = publishedPlatforms(posts).map(key => labels[key]);
+      store.completed ??= [];
+      store.completed.push({ id, at: new Date().toISOString(), posts, decisions: store.decisions[id] ?? {} });
+      this.state.log(id, `Moved folder to Done. Published on ${published.join(', ')}.`);
+    } else {
+      this.state.log(id, 'Moved folder to Skipped without posting.');
+    }
     delete store.appointments[id];
     delete store.decisions[id];
-    delete store.movingToDone;
+    delete store[`movingTo${destination}`];
     this.errors.delete(id);
-    this.state.log(id, `Moved folder to Done. Published on ${published.join(', ')}.`);
   }
 
   async finish(id: string) {
+    if (!publishedPlatforms(this.state.value.appointments[id]).length) {
+      throw new Error('Confirm a published post before moving this folder to Done.');
+    }
+    await this.move(id, 'Done');
+  }
+
+  async skip(id: string) {
+    if (publishedPlatforms(this.state.value.appointments[id]).length) {
+      throw new Error('This folder already has a published post. Use Move to Done instead.');
+    }
+    const [oldest] = (await this.queue()).appointments;
+    if (!oldest || oldest.id !== id) {
+      throw new Error('Only the oldest pending folder can be skipped. Refresh the queue and try again.');
+    }
+    await this.move(id, 'Skipped');
+  }
+
+  private async move(id: string, destination: FolderDestination) {
     const store = this.state.value;
     const posts = store.appointments[id];
-    if (!publishedPlatforms(posts).length) throw new Error('Confirm a published post before moving this folder to Done.');
-    if (platforms.some(key => pendingUpload(posts[key]))) {
-      throw new Error('Resolve the outstanding upload before moving this folder to Done.');
+    if (platforms.some(key => pendingUpload(posts?.[key]))) {
+      throw new Error(`Resolve the outstanding upload before moving this folder to ${destination}.`);
     }
     const source = await this.pendingPath(id);
-    const done = path.join(this.root, 'Done');
-    await fs.mkdir(done, { recursive: true });
-    await requireDirectory(done);
-    const target = safeChild(done, id);
+    const parent = path.join(this.root, destination);
+    await fs.mkdir(parent, { recursive: true });
+    await requireDirectory(parent);
+    const target = safeChild(parent, id);
     const checkTarget = async () => {
-      if (await statIfPresent(target)) throw new Error(`“${id}” already exists in Done. Rename the existing item in Done before retrying.`);
+      if (await statIfPresent(target)) throw new Error(`“${id}” already exists in ${destination}. Rename the existing item in ${destination} before retrying.`);
     };
     await checkTarget();
 
-    // Save publication records and the intended move before touching the folder.
-    // A crash after rename can then be recovered without posting again.
-    store.movingToDone = id;
+    // Record the intent so a crash after rename can be recovered on restart.
+    const marker = `movingTo${destination}` as const;
+    store[marker] = id;
     try {
       await this.state.save();
       await requireDirectory(source);
       await checkTarget();
       await fs.rename(source, target);
     } catch (error) {
-      delete store.movingToDone;
+      delete store[marker];
       await this.state.save();
       throw error;
     }
-    this.archive(id);
+    this.archive(id, destination);
     await this.state.save();
   }
 
@@ -110,16 +133,18 @@ export class Folders {
 
   async recover() {
     const store = this.state.value;
-    const id = store.movingToDone;
-    if (id && parseFolder(id) && store.appointments[id]) {
+    for (const destination of ['Done', 'Skipped'] as const) {
+      const marker = `movingTo${destination}` as const;
+      const id = store[marker];
+      // An untouched folder can be skipped before any drafts exist.
+      if (!id || !parseFolder(id) || (destination === 'Done' && !store.appointments[id])) continue;
       const source = safeChild(path.join(this.root, 'Pending'), id);
-      const target = safeChild(path.join(this.root, 'Done'), id);
+      const target = safeChild(path.join(this.root, destination), id);
       if (!await statIfPresent(source) && (await statIfPresent(target))?.isDirectory()) {
-        this.archive(id);
+        this.archive(id, destination);
       } else {
-        // The move did not complete. Keep partial publications in Pending for
-        // the user to finish, and retry fully published folders below.
-        delete store.movingToDone;
+        // Keep unfinished moves in Pending. Only fully posted folders retry below.
+        delete store[marker];
       }
       await this.state.save();
     }

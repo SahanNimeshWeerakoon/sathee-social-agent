@@ -10,9 +10,10 @@
   }
   const click = async selector => (await waitFor(selector)).click();
   const initial = await window.salon.snapshot();
-  if (initial.appointments.length !== 3 || initial.appointments[0].client !== 'Sample appointment') throw new Error('Incorrect folder order');
+  if (initial.appointments.length !== 5 || initial.appointments[0].client !== 'Sample appointment') throw new Error('Incorrect folder order');
   await click('.platform.facebook');
   await waitFor('.folder-actions .finish-folder:enabled');
+  if (find('.skip-folder')) throw new Error('Published folders should use Move to Done');
   if (document.querySelectorAll('.continue-platform').length !== 2) throw new Error('Missing remaining platforms');
   for (const button of document.querySelectorAll('.folder-buttons button')) {
     const rect = button.getBoundingClientRect();
@@ -50,9 +51,9 @@
   await click('dialog[open] button[type=submit]:enabled');
   await waitFor('h1[title="Third appointment"]');
   const after = await window.salon.snapshot();
-  if (after.store.completed?.length !== 2 || after.appointments.length !== 1 ||
+  if (after.store.completed?.length !== 2 || after.appointments.length !== 3 ||
       find('.consent input').checked || !find('[aria-label="Previous media"]').disabled) throw new Error('Did not reset on completion');
-  // Confirm the last remaining appointment manually and finish it early.
+  // Confirm the third appointment manually and finish it early.
   await click('.platform.tiktok');
   await click('.decision.include:enabled');
   await waitFor('.undo:enabled');
@@ -64,6 +65,28 @@
   await click('dialog[open] button[type=submit]:enabled');
   await click('.folder-buttons .finish-folder:enabled');
   await click('dialog[open] button[type=submit]');
+  await waitFor('h1[title="Skip sample"]');
+  await click('.appointment:last-child');
+  await waitFor('h1[title="Last appointment"]');
+  if (find('.skip-folder')) throw new Error('Only the oldest appointment can be skipped');
+  await click('.appointment:first-child');
+  await waitFor('h1[title="Skip sample"]');
+  await click('.decision.include:enabled');
+  await waitFor('.undo:enabled');
+  await click('.consent input');
+  await click('.skip-folder:enabled');
+  const details = await waitFor('dialog[open] #job-details');
+  if (!details.textContent.includes('Skip sample') || find('dialog input')) throw new Error('Skip must identify the folder without requiring a post');
+  await click('dialog[open] button[type=button]');
+  if ((await window.salon.snapshot()).appointments.length !== 2) throw new Error('Cancel moved a folder');
+  await click('.skip-folder:enabled');
+  await click('dialog[open] button[type=submit]:enabled');
+  await waitFor('h1[title="Last appointment"]');
+  const skipped = await window.salon.snapshot();
+  if (skipped.appointments.length !== 1 || skipped.store.completed.length !== 3 || !find('.banner.success')?.textContent.includes('Skipped') ||
+      find('.consent input').checked || !find('.undo').disabled || !find('[aria-label="Previous media"]').disabled) throw new Error('Skip did not open a fresh review');
+  await click('.skip-folder:enabled');
+  await click('dialog[open] button[type=submit]:enabled');
   const done = await waitFor('.empty-state h1');
   if (done.textContent !== 'All caught up.' || (await window.salon.snapshot()).appointments.length) throw new Error('Queue should be empty');
 })()

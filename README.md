@@ -28,12 +28,20 @@ The bridge listens only on `127.0.0.1:17843`, accepts Chrome extension origins, 
 ## Review and approve
 
 1. Add `Pending/Client name - YYYY-MM-DD/` containing your **already edited** photos or video. Example: `Pending/Client 001 - 2024-11-28/`. Let copying finish. The app refreshes every six seconds.
-2. The queue starts with the oldest date in a folder name. On the same date, the folder with more confirmed posts comes first, then folder name breaks any remaining tie. Folders without recognized photos or videos are skipped. Invalid folder names are reported.
+2. The queue starts with the oldest date in a folder name. On the same date, the folder with more confirmed posts comes first, then folder name breaks any remaining tie. Folders without recognized photos or videos stay in Pending and are left out of the queue. Invalid folder names are reported.
 3. Review every file. Swipe/click right to include and left to exclude. Buttons and arrow keys work too. Exclusion renames the file to `deselected-originalname.ext`; Undo restores the prior decision and filename. Conflicting filenames are never overwritten.
 4. The automated uploads support **1–10 JPG/PNG photos** or **one MP4 video**. HEIC/HEIF, MOV, WebP and other recognized media can be excluded, but need external conversion before inclusion. There is no automatic FFmpeg editing yet. Platform-side size, dimensions, duration or codec restrictions may still require your help; review your crop in Chrome if needed.
 5. Select **Instagram** or **Facebook** under **Review your post**. Select the services shown, then use **Generate caption & hashtags**. Review the draft, confirm client permission, and approve the post. Captions include the saved phone and address/locality; approval checks these are present. Nothing uploads during review or approval.
 
 Media selections and filenames are shared. A change clears pending approvals and keeps published records intact. The queue follows folders across platforms. Resolve any active upload before starting another.
+
+## Skip a folder
+
+On the oldest unpublished appointment, choose **Skip folder** next to **Redo job**, then **Move to Skipped**. You can skip before reviewing any files or after approving a draft. The app moves the entire folder from `Pending` to `Skipped`, clears its drafts and approvals, and opens the next oldest folder with media. Nothing uploads.
+
+Use **Open Skipped** in the sidebar to find the files. To review a skipped folder again, move it back to `Pending`. Excluded files keep their `deselected-` prefix. If a folder with the same name already exists in `Skipped`, the app leaves both folders in place.
+
+Resolve any running, paused or uncertain upload for the folder before skipping. If a post is already live, use **Move to Done** to skip the remaining platforms.
 
 ## Finish a folder
 
@@ -86,7 +94,7 @@ Both options keep your files, activity history, salon settings and other appoint
 
 Implemented: oldest-first local queue, image/video previews, include/exclude/undo, durable decisions, caption editing, approval, Chrome pairing, supervised Instagram, Facebook Page and TikTok Studio workflows, progress/activity log, manual publication confirmation, restart recovery, and duplicate-submission guards.
 
-You can review and approve later appointments in advance. Finish the oldest folder before starting the next upload. The app never starts an upload when it advances the queue.
+You can review and approve later appointments in advance. Finish or skip the oldest folder before starting the next upload. The app never starts an upload when it advances the queue.
 
 The app has service-specific caption templates and up to five relevant tags. Setup includes separate phone, address, branded-tag and local-tag fields. Existing phone numbers entered as the booking call to action migrate to the phone field automatically. If you leave the street address blank, the app uses the saved locality. Copying or generating text does not change live posts. See [the caption guide](marketing/CONTENT-STRATEGY.md) and [a sample makeup caption](marketing/Client%20001%20-%20caption.txt).
 

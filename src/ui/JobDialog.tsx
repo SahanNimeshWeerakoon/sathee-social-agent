@@ -2,8 +2,10 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import type { Post, ReusePost, Platform } from '../types';
 import { canReuse, labels, platforms, redoBlocker } from '../post';
 
+export type JobDialogKind = 'redo' | 'confirm' | 'finish' | 'skip';
+
 interface JobDialogProps {
-  kind: 'redo' | 'confirm' | 'finish';
+  kind: JobDialogKind;
   published: Platform[];
   appointment: string;
   platform: Platform;
@@ -19,7 +21,7 @@ export function JobDialog({ kind, appointment, published, platform, keepMedia, p
   const [confirmedNotLive, setConfirmedNotLive] = useState(false);
   const [startOver, setStartOver] = useState(false);
   const redo = kind === 'redo';
-  const finish = kind === 'finish';
+  const moveTo = kind === 'finish' ? 'Done' : kind === 'skip' ? 'Skipped' : undefined;
   const skipped = platforms.filter(key => !published.includes(key)).map(key => labels[key]);
   const placeholders = {
     instagram: 'https://www.instagram.com/p/…/',
@@ -42,12 +44,14 @@ export function JobDialog({ kind, appointment, published, platform, keepMedia, p
       event.preventDefault();
       onSubmit(url.trim(), previous && reuse ? { jobId: previous.jobId, status: previous.status, confirmedNotLive } : undefined);
     }}>
-      <h2 id="job-title">{finish ? 'Move this folder to Done?' : previous ? `Redo this ${label} post?` : redo ? `Reset the ${label} draft?` : `Confirm the ${label} post is live`}</h2>
+      <h2 id="job-title">{moveTo ? `Move this folder to ${moveTo}?` : previous ? `Redo this ${label} post?` : redo ? `Reset the ${label} draft?` : `Confirm the ${label} post is live`}</h2>
       <div id="job-details">
         <strong>{appointment}</strong>
-        {finish ? <>
-          <p>Published on {published.map(key => labels[key]).join(', ')}.</p>
-          {skipped.length > 0 && <p className="dialog-warning">This finishes the folder without posting to {skipped.join(' or ')}.</p>}
+        {moveTo ? <>
+          {kind === 'skip' ? <p>Nothing will be uploaded. Any drafts and approvals for this folder will be cleared.</p> : <>
+            <p>Published on {published.map(key => labels[key]).join(', ')}.</p>
+            {skipped.length > 0 && <p className="dialog-warning">This finishes the folder without posting to {skipped.join(' or ')}.</p>}
+          </>}
           <p>All files, including excluded media, will move together. The next oldest folder with photos or videos will open.</p>
         </> : previous ? <>
           {!redoBlocker(previous, platform) && <div className="redo-options">
@@ -71,8 +75,8 @@ export function JobDialog({ kind, appointment, published, platform, keepMedia, p
       </label>}
       <div className="button-row">
         <button type="button" className="button secondary" onClick={onCancel}>Cancel</button>
-        <button type="submit" className="button primary" disabled={redo ? !!previous && !confirmedNotLive : !finish && !url.trim()}>
-          {finish ? 'Move to Done' : reuse ? 'Reopen draft' : redo ? keepMedia ? 'Reset draft' : 'Start over' : 'Confirm this post is live'}
+        <button type="submit" className="button primary" disabled={redo ? !!previous && !confirmedNotLive : kind === 'confirm' && !url.trim()}>
+          {moveTo ? `Move to ${moveTo}` : reuse ? 'Reopen draft' : redo ? keepMedia ? 'Reset draft' : 'Start over' : 'Confirm this post is live'}
         </button>
       </div>
     </form>
